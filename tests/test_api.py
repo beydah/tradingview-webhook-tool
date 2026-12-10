@@ -1,61 +1,79 @@
-import sys
-import os
-import unittest
+import time
+
+import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-# Ensure app path
-sys.path.append(os.getcwd())
+from app.main import app
 
-# We need to mock settings before importing app/main because it loads settings at module level
-# But pydantic settings loads from env, so we are good if .env exists
 
-try:
-    from app.main import app
-    from app.core.config import settings
-except Exception as e:
-    print(f"Import Error: {e}")
-    sys.exit(1)
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("WEBHOOK_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("WEBHOOK_SECRET", "test-webhook")
+    monkeypatch.setenv("WEBHOOK_ADMIN_TOKEN", "test-admin")
+    monkeypatch.setenv("WEBHOOK_CREDENTIAL_KEY", Fernet.generate_key().decode())
+    monkeypatch.delenv("WEBHOOK_ENABLE_LIVE", raising=False)
+    with TestClient(app) as test_client:
+        yield test_client
 
-client = TestClient(app)
 
-class TestFastAPI(unittest.TestCase):
-    def test_health(self):
-        response = client.get("/health")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok", "service": "binance-bot-webhook"})
+ADMIN = {"Authorization": "Bearer test-admin"}
+SIGNAL = {
+    "key": "test-webhook", "event_id": "signal-001", "symbol": "BTC/USDT:USDT",
+    "action": "long", "quantity": "0.002", "price": "90000",
+}
 
-    def test_webhook_invalid_key(self):
-        # Invalid Key
-        payload = {
-            "symbol": "BTCUSDT",
-            "alert": "long_open",
-            "price": 50000.0,
-            "key": "wrong_key"
-        }
-        response = client.post("/webhook", json=payload)
-        self.assertEqual(response.status_code, 403)
 
-    def test_webhook_valid(self):
-        # Valid Key
-        # We need to temporarily set the key or use the one from env
-        key = settings.ALERT_KEY
-        payload = {
-            "symbol": "BTCUSDT",
-            "alert": "long_open",
-            "price": 50000.0,
-            "key": key
-        }
-        
-        # This will trigger database write, so it tests full integration
-        response = client.post("/webhook", json=payload)
-        # It might fail if DB is locked or other issues, but logic should be tested
-        if response.status_code == 200:
-             self.assertEqual(response.json()['status'], "success")
-        else:
-             # If it fails, print why
-             print(f"Webhook failed: {response.text}")
-             if response.status_code != 500: # 500 might happen if DB locked or something
-                 self.fail("Webhook failed")
+def test_health_and_dashboard(client):
+    assert client.get("/health").json()["status"] == "ok"
+    assert client.get("/").status_code == 200
+    assert client.get("/static/dashboard.js").status_code == 200
+    assert client.get("/api/v1/dashboard").status_code == 401
+    status = client.get("/api/v1/dashboard", headers=ADMIN).json()
+    assert {e["mode"] for e in status["connections"]} == {"simulation"}
 
-if __name__ == '__main__':
-    unittest.main()
+
+def test_idempotent_webhook_and_simulation_result(client):
+    assert client.post("/api/v1/webhook", json=SIGNAL | {"key": "invalid"}).status_code == 403
+    response = client.post("/api/v1/webhook", json=SIGNAL)
+    assert response.status_code == 202
+    assert response.json() == {"event_id": "signal-001", "mode": "simulation", "duplicate": False}
+    assert client.post("/api/v1/webhook", json=SIGNAL).json()["duplicate"]
+    assert client.post("/api/v1/webhook", json=SIGNAL | {"quantity": "2"}).status_code == 409
+    for _ in range(40):
+        dashboard = client.get("/api/v1/dashboard", headers=ADMIN).json()
+        if dashboard["events"][0]["status"] == "simulated":
+            break
+        time.sleep(0.05)
+    assert len(dashboard["events"]) == 1
+    assert dashboard["events"][0]["status"] == "simulated"
+    assert dashboard["events"][0]["price"] == "90000"
+    assert "test-webhook" not in str(dashboard)
+
+
+@pytest.mark.parametrize("price", ["NaN", "Infinity", "-Infinity", "0", "-1"])
+def test_invalid_prices_and_validation_redaction(client, price):
+    response = client.post("/api/v1/webhook", json=SIGNAL | {"price": price, "action": "stop_loss"})
+    assert response.status_code == 422
+    assert "test-webhook" not in response.text
+
+
+def test_live_gate_and_encrypted_credentials(client, tmp_path):
+    route = "/api/v1/dashboard/connections/okx"
+    creds = {"api_key": "test-exchange-key", "api_secret": "test-exchange-secret", "passphrase": "test-passphrase"}
+    assert client.put(route, headers=ADMIN, json=creds | {"mode": "live"}).status_code == 403
+    assert client.put(route, headers=ADMIN, json=creds | {"mode": "testnet"}).status_code == 200
+    assert client.put(route, headers=ADMIN, json={"mode": "testnet"}).status_code == 422
+    assert b"test-exchange-secret" not in b"".join(p.read_bytes() for p in tmp_path.glob("webhook.sqlite3*"))
+    assert "test-exchange-key" not in client.get("/api/v1/dashboard", headers=ADMIN).text
+    response = client.post("/api/v1/dashboard/simulate", headers=ADMIN,
+                           json=SIGNAL | {"exchange": "okx"})
+    assert response.json()["mode"] == "simulation"
+
+
+def test_legacy_request_stays_simulated_without_explicit_size(client):
+    response = client.post("/webhook", json={
+        "key": "test-webhook", "symbol": "BTCUSDT.P", "price": "90000", "alert": "long_open",
+    })
+    assert response.json()["mode"] == "simulation"

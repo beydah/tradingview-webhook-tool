@@ -1,19 +1,18 @@
-version: '3.8'
-
 services:
   app:
     build: .
-    container_name: binance-bot
-    restart: always
+    restart: unless-stopped
     ports:
-      - "80:80"
-    env_file:
-      - .env
+      - "${WEBHOOK_BIND:-127.0.0.1}:${WEBHOOK_HOST_PORT:-8080}:8080"
+    environment:
+      WEBHOOK_SECRET: "${WEBHOOK_SECRET:-}"
+      WEBHOOK_ADMIN_TOKEN: "${WEBHOOK_ADMIN_TOKEN:-}"
+      WEBHOOK_CREDENTIAL_KEY: "${WEBHOOK_CREDENTIAL_KEY:-}"
+      WEBHOOK_ENABLE_LIVE: "${WEBHOOK_ENABLE_LIVE:-false}"
     volumes:
-      - ./logs:/app/logs
-      - ./data:/app/data
-    healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:80/health" ]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      - webhook-data:/app/data
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  webhook-data:

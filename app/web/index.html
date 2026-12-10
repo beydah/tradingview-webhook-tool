@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>TradingView Webhook Tool</title>
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <script defer src="/static/dashboard.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Skip to dashboard</a>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#workspace">
+        <span class="brand-mark" aria-hidden="true">↯</span>
+        <span>TradingView <span class="brand-sub">Webhook Tool</span></span>
+      </a>
+      <div class="header-actions">
+        <span id="access-status" class="badge"><span></span> Signed out</span>
+        <button id="sign-out" class="button secondary" type="button" hidden>Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap" id="workspace" tabindex="-1">
+    <div class="intro">
+      <div>
+        <h1>Webhook console</h1>
+        <p>Review order events, test signals, and manage exchange connections.</p>
+      </div>
+      <button id="refresh" class="button secondary" type="button" hidden>Refresh data</button>
+    </div>
+
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <section id="sign-in" class="panel access-panel" aria-labelledby="access-title">
+      <h2 id="access-title">Administrator access</h2>
+      <p class="muted">Enter the dashboard token configured on this server.</p>
+      <form id="token-form">
+        <label for="admin-token">Dashboard token</label>
+        <div class="token-row">
+          <input id="admin-token" name="token" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off">
+          <button class="button primary" type="submit">Unlock dashboard</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="dashboard" hidden>
+      <dl class="stats" aria-label="Dashboard totals">
+        <div class="stat"><dt>Recent events</dt><dd id="event-count">—</dd></div>
+        <div class="stat"><dt>Configured exchanges</dt><dd id="connection-count">—</dd></div>
+        <div class="stat"><dt>Live connections</dt><dd id="live-count">—</dd></div>
+      </dl>
+
+      <div class="layout">
+        <section class="panel activity" aria-labelledby="activity-title">
+          <div class="panel-heading">
+            <div><h2 id="activity-title">Event activity</h2><p class="muted">Inspect signals and exchange responses.</p></div>
+            <div class="select-field">
+              <label for="event-filter">Mode</label>
+              <select id="event-filter">
+                <option value="">All modes</option>
+                <option value="simulation">Simulation</option>
+                <option value="testnet">Testnet / demo</option>
+                <option value="live">Live</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Event activity table">
+            <table>
+              <thead><tr><th scope="col">Signal</th><th scope="col">Exchange</th><th scope="col">Mode</th><th scope="col">Status</th><th scope="col">Price</th></tr></thead>
+              <tbody id="events"></tbody>
+            </table>
+            <p id="empty-events" class="empty">No events yet.</p>
+          </div>
+        </section>
+
+        <div class="tools">
+          <section class="panel" aria-labelledby="simulation-title">
+            <div class="panel-heading">
+              <div><h2 id="simulation-title">Test a signal</h2><p class="muted">Run a sample in simulation.</p></div>
+              <span class="pill success">Simulation</span>
+            </div>
+            <form id="simulation-form" class="form-grid">
+              <label>Exchange<select name="exchange"><option value="binance">Binance</option><option value="bybit">Bybit</option><option value="okx">OKX</option></select></label>
+              <label>Action<select name="action"><option value="buy">Buy</option><option value="sell">Sell</option><option value="long">Long</option><option value="short">Short</option><option value="exit_long">Exit long</option><option value="exit_short">Exit short</option><option value="stop_loss">Stop-loss</option><option value="take_profit">Take-profit</option></select></label>
+              <label>Symbol<input name="symbol" placeholder="BTC/USDT" value="BTC/USDT" required autocomplete="off" spellcheck="false"></label>
+              <label>Quantity<input name="quantity" value="0.001" type="number" min="0.00000001" step="any" required></label>
+              <label class="full">Price, optional<input name="price" type="number" min="0.00000001" step="any" placeholder="e.g. 65000"></label>
+              <button class="button primary full" type="submit">Run simulation</button>
+            </form>
+          </section>
+
+          <section class="panel" aria-labelledby="connections-title">
+            <h2 id="connections-title">Exchange connections</h2>
+            <p class="muted">Manage the mode and credentials for each exchange.</p>
+            <ul id="connections" class="connection-list"></ul>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="connection-dialog" aria-labelledby="connection-title">
+    <div class="panel-heading">
+      <h2 id="connection-title">Exchange connection</h2>
+      <button id="close-connection" class="button secondary" type="button">Close</button>
+    </div>
+    <form id="connection-form" class="form-grid">
+      <label class="full">Mode<select name="mode"><option value="simulation">Simulation</option><option value="testnet">Testnet / demo</option><option value="live">Live</option></select></label>
+      <div id="credentials" class="form-grid full">
+        <label class="full">API key<input name="api_key" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+        <label class="full">API secret<input name="api_secret" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+        <label id="passphrase-field" class="full" hidden>OKX passphrase<input name="passphrase" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+      </div>
+      <label id="live-confirmation" class="full confirmation" hidden><input type="checkbox" name="confirm_live">Enable live trading for this connection</label>
+      <p id="connection-error" class="notice error full" role="alert" hidden></p>
+      <button class="button primary full" type="submit">Save connection</button>
+    </form>
+  </dialog>
+</body>
+</html>

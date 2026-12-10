@@ -1,30 +1,12 @@
-# Use an official Python runtime as a parent image
-FROM python:3.10-slim
+FROM python:3.12-slim
 
-# Set environment variables
-# PYTHONDONTWRITEBYTECODE: Prevents Python from writing pyc files to disc
-# PYTHONUNBUFFERED: Prevents Python from buffering stdout and stderr
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
-
-# Set the working directory
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 WEBHOOK_DATA_DIR=/app/data
 WORKDIR /app
-
-# Install system dependencies
-# gcc and python3-dev might be needed for some python packages (though we use slim)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements.txt
 COPY requirements.txt .
-
-# Install python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy the rest of the application
-COPY . .
-
-# Run the application
-# We use the main.py entry point which invokes uvicorn
-CMD ["python", "main.py"]
+RUN pip install --no-cache-dir -r requirements.txt && useradd --uid 10001 -m appuser \
+    && install -d -o appuser -g appuser /app/data
+COPY app ./app
+USER appuser
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=4s --start-period=10s CMD python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health',timeout=3).close()"
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

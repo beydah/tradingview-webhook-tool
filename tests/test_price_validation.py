@@ -8,10 +8,13 @@ for name in ("BINANCE_API_KEY", "BINANCE_SECRET_KEY", "TELEGRAM_BOT_TOKEN", "TEL
     os.environ[name] = "test-only"
 
 from fastapi import HTTPException
-from app.api.webhook import WebhookPayload, webhook
+from app.api.webhook import WebhookPayload, settings, webhook
 
 
 class PriceValidationTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(settings, "ALERT_KEY", "test-only"))
+
     def test_non_finite_and_non_positive_prices_never_reach_queue(self):
         for value in ("NaN", "Infinity", "-Infinity", 0, -1):
             with self.subTest(value=value), patch("app.api.webhook.tradingview_service.add_to_queue") as queue:
