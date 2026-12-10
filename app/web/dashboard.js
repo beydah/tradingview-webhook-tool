@@ -7,6 +7,8 @@ const modes = { simulation: "Simulation", testnet: "Testnet / demo", live: "Live
 const tone = {
   accepted: "success", simulated: "success", filled: "success", submitted: "success",
   pending: "warning", queued: "warning", rejected: "failure", failed: "failure", error: "failure",
+  partially_filled: "warning", reconciling: "warning", needs_review: "warning",
+  canceled: "failure", expired: "failure",
 };
 const dashboard = byId("dashboard");
 const accessForm = byId("token-form");
@@ -23,6 +25,8 @@ function readToken() {
 
 let token = readToken();
 let sessionVersion = 0;
+let refreshVersion = 0;
+let polling = false;
 
 function storeToken(value) {
   try {
@@ -42,6 +46,7 @@ function message(text, isError = false, box = byId("notice")) {
 class RequestError extends Error {
   constructor(status) {
     super(status === 429 ? "Too many requests. Wait briefly and try again." :
+      status === 409 ? "This order cannot be checked with the active connection. Review it on the exchange." :
       status === 422 || status === 400 ? "Check the fields and try again." :
       status >= 500 ? "The server could not complete this request." :
       "The request could not be completed.");
@@ -117,11 +122,24 @@ function renderEvents() {
     const signal = element("td", "");
     signal.append(element("strong", event.symbol || "—"), element("span", readable(event.action), "signal-action"));
     if (event.event_id) signal.append(element("span", event.event_id, "event-id"));
+    if (event.client_order_id) signal.append(element("code", event.client_order_id, "event-id"));
     const status = element("td", "");
     status.append(pill(readable(event.status) || "Unknown", tone[event.status]));
     if (event.error) status.append(element("p", event.error, "event-error"));
+    if (event.status === "needs_review" && event.client_order_id) {
+      const retry = element("button", "Check exchange", "button secondary");
+      retry.type = "button";
+      retry.setAttribute("aria-label", `Check exchange for ${event.client_order_id}`);
+      retry.addEventListener("click", () => void withButton(retry, async () => {
+        await api(`/events/${encodeURIComponent(event.event_id)}/reconcile`, { method: "POST" });
+        message("Exchange lookup queued.");
+        await refresh();
+      }));
+      status.append(retry);
+    }
     row.append(signal, element("td", exchangeNames[event.exchange] || event.exchange || "—"),
-      element("td", modes[event.mode] || event.mode || "—"), status, element("td", event.price ?? "—"));
+      element("td", modes[event.mode] || event.mode || "—"), status,
+      element("td", event.filled ?? "—"), element("td", event.price ?? "—"));
     return row;
   });
   byId("events").replaceChildren(...rows);
@@ -172,11 +190,15 @@ function render() {
 }
 
 async function refresh() {
+  const version = ++refreshVersion;
   const data = await api("");
   if (!Array.isArray(data.events) || !Array.isArray(data.connections)) throw new Error("Invalid dashboard response");
-  snapshot = data;
-  render();
-  setSignedIn(true);
+  if (version !== refreshVersion) return;
+  if (dashboard.hidden || JSON.stringify(data) !== JSON.stringify(snapshot)) {
+    snapshot = data;
+    render();
+    setSignedIn(true);
+  }
 }
 
 async function withButton(button, action, onError = errorMessage) {
@@ -206,6 +228,18 @@ byId("refresh").addEventListener("click", (event) => {
   void withButton(event.currentTarget, refresh);
 });
 byId("event-filter").addEventListener("change", renderEvents);
+
+window.setInterval(async () => {
+  if (polling || dashboard.hidden || document.hidden || connectionDialog.open) return;
+  polling = true;
+  try {
+    await refresh();
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) errorMessage(error);
+  } finally {
+    polling = false;
+  }
+}, 5000);
 
 function isTrigger(action) {
   return action === "stop_loss" || action === "take_profit";

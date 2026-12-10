@@ -22,7 +22,11 @@ POST application/json to /api/v1/webhook:
 }
 ~~~
 
-Build the event ID from the strategy, market, bar timestamp and signal. Use the same ID for retries of the same signal. An HTTP 202 means accepted to the durable queue. The dashboard reports submission, rejection, simulation or an uncertain outcome. The displayed fill price is the average returned by the exchange on submission. Open orders do not yet get subsequent fill updates. If a request is left in processing after a restart or marked needs_review, inspect the exchange before submitting again.
+Build the event ID from the strategy, market, bar timestamp and signal. Use the same ID for retries of the same signal. An HTTP 202 means the app accepted the event into its durable queue.
+
+The worker polls the exchange for submitted and partially filled orders. The dashboard shows the cumulative filled quantity and the average fill price when the exchange reports them. For ambiguous submissions, the worker looks up the original client order ID. If the exchange cannot confirm an outcome after repeated attempts, the event moves to **Needs review**. Use **Check exchange** to queue another read-only lookup, or check the exchange's order history directly. Confirm the original outcome before resubmitting a signal.
+
+Review open orders recorded before this update directly on the exchange. Those records lack a verified link to the original credentials. Changing credentials or connection mode also ends automatic tracking for orders bound to that connection.
 
 | Market | Actions and limits |
 |---|---|
@@ -36,10 +40,10 @@ Markets enforce their own size, precision and cost bounds. A market quote is onl
 
 | Exchange | Test environment | Live |
 |---|---|---|
-| Binance | Spot or USD-M futures testnet credentials matching the selected market | Opt-in |
+| Binance | Spot Testnet for spot, USDⓈ-M Futures Demo for swaps | Opt-in |
 | Bybit | Testnet credentials | Opt-in |
 | OKX | Demo trading credentials with passphrase | Opt-in |
 
-Configure the connection in the dashboard. Live additionally requires WEBHOOK_ENABLE_LIVE=true at deployment level. Keep withdrawal permissions disabled on exchange keys. Local checks use simulated orders and mocked adapter responses. Exchange credentials are required to certify each test environment.
+Configure the connection in the dashboard. The dashboard stores one connection per exchange. Binance Spot Testnet and USDⓈ-M Futures Demo use distinct credentials, so select the credentials for the market you intend to test. Live additionally requires WEBHOOK_ENABLE_LIVE=true at deployment level. Keep withdrawal permissions disabled on exchange keys. Local checks use simulated orders and mocked adapter responses. Exchange credentials are required to certify each test environment.
 
 The old /webhook accepts the legacy key, alert, symbol and price. Legacy alerts without an explicit event ID and quantity are recorded in simulation. Review sizing and update your alert before enabling execution. Existing archived trade records are kept in their original database. The new journal uses a separate SQLite file.

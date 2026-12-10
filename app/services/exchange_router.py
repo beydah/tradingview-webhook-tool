@@ -5,18 +5,33 @@ import hashlib
 import ccxt
 
 
-def execute(payload, mode, credentials):
+def client_order_id(event_id):
+    return "tv" + hashlib.sha256(event_id.encode()).hexdigest()[:26]
+
+
+def order_exchange(payload, mode, credentials):
     market_type = payload["market_type"]
     exchange_name = payload["exchange"]
     identifier = "binanceusdm" if exchange_name == "binance" and market_type == "swap" else exchange_name
+    options = {"defaultType": market_type}
+    if exchange_name == "binance":
+        options["fetchMarkets"] = {"types": ["linear" if market_type == "swap" else "spot"]}
+        options["fetchCurrencies"] = False
     exchange = getattr(ccxt, identifier)(credentials | {
-        "enableRateLimit": True, "timeout": 7000, "options": {"defaultType": market_type},
+        "enableRateLimit": True, "timeout": 7000, "options": options,
     })
     if mode == "testnet":
-        if exchange_name == "okx":
+        if exchange_name == "okx" or identifier == "binanceusdm":
             exchange.enable_demo_trading(True)
         else:
             exchange.set_sandbox_mode(True)
+    return exchange
+
+
+def execute(payload, mode, credentials):
+    market_type = payload["market_type"]
+    exchange_name = payload["exchange"]
+    exchange = order_exchange(payload, mode, credentials)
     exchange.load_markets()
     market = exchange.market(payload["symbol"])
     if not market.get(market_type) or market.get("active") is False:
@@ -60,7 +75,7 @@ def execute(payload, mode, credentials):
             raise ValueError("No usable reference price available.")
         reference = Decimal(str(value))
     check_limit("cost", reference * amount * Decimal(str(market.get("contractSize") or 1)))
-    client_id = "tv" + hashlib.sha256(payload["event_id"].encode()).hexdigest()[:26]
+    client_id = client_order_id(payload["event_id"])
     params = {"clientOrderId": client_id}
     if exchange_name == "okx":
         params["tdMode"] = "cash" if market_type == "spot" else "cross"
@@ -71,6 +86,8 @@ def execute(payload, mode, credentials):
         if not exchange.feature_value(market["symbol"], "createOrder", feature):
             raise ValueError("This exchange and market do not advertise the requested trigger order.")
         params[feature] = float(price)
+        if exchange_name == "okx":
+            params["algoClOrdId"] = client_id
     try:
         if market_type == "spot" and side == "buy" and order_type == "market":
             raise ValueError("Spot market buy sizing is ambiguous. Use a limit buy.")
@@ -80,6 +97,32 @@ def execute(payload, mode, credentials):
         )
     except ccxt.NetworkError as error:
         raise UncertainOrder("Exchange response uncertain. Review orders by client ID before re-submitting.") from error
+
+
+def fetch_status(payload, mode, credentials, remote_id, client_id):
+    """Read one order using its exchange ID or deterministic client ID."""
+    exchange = order_exchange(payload, mode, credentials)
+    symbol = payload["symbol"]
+    venue = payload["exchange"]
+    conditional = payload["action"] in {"stop_loss", "take_profit"}
+    params = {"trigger": True} if conditional and venue in {"binance", "okx"} else {}
+    if venue == "bybit":
+        if remote_id is None:
+            params["orderLinkId"] = client_id
+        try:
+            return exchange.fetch_open_order(remote_id, symbol, params)
+        except ccxt.OrderNotFound:
+            return exchange.fetch_closed_order(remote_id, symbol, params)
+    if remote_id is None:
+        params["clientOrderId"] = client_id
+    result = exchange.fetch_order(remote_id, symbol, params)
+    if conditional:
+        info = result.get("info") or {}
+        execution_id = info.get("actualOrderId") if venue == "binance" else info.get("ordId")
+        if execution_id and str(execution_id) != "0":
+            execution = exchange.fetch_order(str(execution_id), symbol)
+            return execution | {"id": result.get("id") or remote_id}
+    return result
 
 
 class UncertainOrder(Exception):

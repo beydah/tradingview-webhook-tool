@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import ccxt
 import uvicorn
+from cryptography.fernet import InvalidToken
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
@@ -20,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from app.core import event_store as store
-from app.services.exchange_router import UncertainOrder, execute
+from app.services.exchange_router import UncertainOrder, client_order_id, execute, fetch_status
 
 Exchange = Literal["binance", "bybit", "okx"]
 Action = Literal["buy", "sell", "long", "short", "exit_long", "exit_short", "stop_loss", "take_profit"]
@@ -91,7 +92,7 @@ def admit_admin(authorization):
 
 
 def process_one():
-    item = store.claim()
+    item = store.claim(client_order_id)
     if item is None:
         return False
     payload, mode, active_mode, encrypted = item
@@ -106,25 +107,76 @@ def process_one():
             raise ValueError("Exchange execution mode is unavailable.")
         credentials = json.loads(store.cipher().decrypt(encrypted))
         remote = execute(payload, mode, credentials)
-        status = remote.get("status")
-        status = {"closed": "filled", "canceled": "canceled", "rejected": "rejected"}.get(status, "submitted")
-        store.finish(event_id, status, str(remote["average"]) if remote.get("average") is not None else None,
-                     remote_id=remote.get("id"))
+        record_order(event_id, remote, payload)
     except UncertainOrder:
-        store.finish(event_id, "needs_review", error="Exchange response uncertain. Check the exchange order history before retrying.")
+        store.finish(event_id, "reconciling", error="Exchange response uncertain. Looking up the client order ID.", delay=3)
     except ValueError as error:
         store.finish(event_id, "rejected", error=str(error))
     except ccxt.BaseError as error:
         store.finish(event_id, "rejected", error=f"Exchange request failed ({type(error).__name__}).")
     except Exception:
-        store.finish(event_id, "needs_review", error="Order outcome could not be confirmed. Check the exchange order history.")
+        store.finish(event_id, "reconciling", error="Order outcome could not be confirmed. Looking up the client order ID.", delay=3)
+    return True
+
+
+def order_number(value):
+    if value is None:
+        return None
+    number = Decimal(str(value))
+    return str(number) if number.is_finite() and number >= 0 else None
+
+
+def record_order(event_id, remote, payload, lease=None):
+    remote_id = remote.get("id")
+    filled = order_number(remote.get("filled"))
+    average = order_number(remote.get("average"))
+    status = remote.get("status")
+    if status == "closed":
+        conditional = payload["action"] in {"stop_loss", "take_profit"}
+        is_trigger_record = conditional and not (filled and Decimal(filled) > 0)
+        status = "needs_review" if is_trigger_record else "filled"
+        error = "Trigger closed without reported fills. Check the exchange execution history." if is_trigger_record else None
+    elif status in {"canceled", "rejected", "expired"}:
+        error = None
+    elif lease is None or remote_id:
+        status = "partially_filled" if filled and Decimal(filled) > 0 else "submitted"
+        error = None
+    else:
+        raise ccxt.OrderNotFound("The exchange did not supply an order ID or terminal status.")
+    store.finish(event_id, status, price=average, error=error, remote_id=str(remote_id) if remote_id else None,
+                 filled=filled, delay=15 if status in {"submitted", "partially_filled"} else None, lease=lease)
+
+
+def reconcile_one():
+    item = store.claim_check()
+    if item is None:
+        return False
+    payload, mode, status, remote_id, client_id, encrypted, failures, lease = item
+    event_id = payload["event_id"]
+    if not encrypted or not client_id:
+        store.finish(event_id, "needs_review", error="The original exchange connection is unavailable.", lease=lease)
+        return True
+    try:
+        credentials = json.loads(store.cipher().decrypt(encrypted))
+        remote = fetch_status(payload, mode, credentials, remote_id, client_id)
+        record_order(event_id, remote, payload, lease)
+    except (ccxt.BaseError, InvalidToken, KeyError, TypeError, ValueError, ArithmeticError):
+        failures += 1
+        if failures >= 5:
+            store.finish(event_id, "needs_review", error="Automatic order lookup ended. Check exchange history.",
+                         lease=lease, failures=failures)
+        else:
+            store.finish(event_id, status, error="Exchange order lookup will be retried.",
+                         delay=3 * 2 ** failures, lease=lease, failures=failures)
     return True
 
 
 def worker(stop):
     while not stop.is_set():
         try:
-            if not process_one():
+            processed = process_one()
+            checked = reconcile_one()
+            if not processed and not checked:
                 stop.wait(0.35)
         except Exception:
             stop.wait(1)
@@ -209,6 +261,18 @@ def legacy_webhook(signal: LegacySignal):
 def dashboard(authorization: str = Header(default="")):
     admit_admin(authorization)
     return store.dashboard()
+
+
+@app.post("/api/v1/dashboard/events/{event_id:path}/reconcile", status_code=202)
+def reconcile(event_id: str, authorization: str = Header(default="")):
+    admit_admin(authorization)
+    try:
+        store.request_check(event_id)
+    except KeyError:
+        raise HTTPException(404, "Order event not found.") from None
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return {"event_id": event_id, "status": "reconciling"}
 
 
 @app.post("/api/v1/dashboard/simulate", status_code=202)
