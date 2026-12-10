@@ -29,7 +29,7 @@ def fake_adapter(monkeypatch, name):
 def test_routes_reduce_only_in_explicit_test_environment(monkeypatch, exchange_name, adapter):
     exchange = fake_adapter(monkeypatch, adapter)
     assert execute(signal(exchange_name), "testnet", {})["id"] == "synthetic-001"
-    assert (exchange.enable_demo_trading if exchange_name == "okx" else exchange.set_sandbox_mode).call_args.args == (True,)
+    assert (exchange.enable_demo_trading if exchange_name in {"binance", "okx"} else exchange.set_sandbox_mode).call_args.args == (True,)
     args = exchange.create_order.call_args.args
     assert args[:5] == ("BTC/USDT:USDT", "limit", "sell", 0.002, 90000.0)
     assert args[5]["reduceOnly"] is True
@@ -48,3 +48,14 @@ def test_misaligned_quantity_and_network_timeout(monkeypatch):
     with pytest.raises(UncertainOrder):
         execute(signal("bybit"), "testnet", {})
     exchange.create_order.assert_called_once()
+
+
+def test_binance_spot_uses_spot_testnet_and_usdm_uses_demo():
+    from app.services.exchange_router import order_exchange
+
+    spot = order_exchange(signal("binance") | {"market_type": "spot"}, "testnet", {})
+    swaps = order_exchange(signal("binance"), "testnet", {})
+    assert "testnet.binance.vision" in spot.urls["api"]["private"]
+    assert spot.options["fetchMarkets"]["types"] == ["spot"]
+    assert "demo-fapi.binance.com" in swaps.urls["api"]["fapiPrivate"]
+    assert swaps.options["fetchMarkets"]["types"] == ["linear"]
