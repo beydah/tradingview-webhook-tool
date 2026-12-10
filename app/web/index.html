@@ -86,6 +86,7 @@
               <label>Action<select name="action"><option value="buy">Buy</option><option value="sell">Sell</option><option value="long">Long</option><option value="short">Short</option><option value="exit_long">Exit long</option><option value="exit_short">Exit short</option><option value="stop_loss">Stop-loss</option><option value="take_profit">Take-profit</option></select></label>
               <label>Symbol<input name="symbol" placeholder="BTC/USDT" value="BTC/USDT" required autocomplete="off" spellcheck="false"></label>
               <label>Quantity<input name="quantity" value="0.001" type="number" min="0.00000001" step="any" required></label>
+              <label id="position-side" hidden>Position side<select name="position_side"><option value="long">Long</option><option value="short">Short</option></select></label>
               <label class="full">Price, optional<input name="price" type="number" min="0.00000001" step="any" placeholder="e.g. 65000"></label>
               <button class="button primary full" type="submit">Run simulation</button>
             </form>

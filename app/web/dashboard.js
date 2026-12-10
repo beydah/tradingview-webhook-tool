@@ -207,6 +207,16 @@ byId("refresh").addEventListener("click", (event) => {
 });
 byId("event-filter").addEventListener("change", renderEvents);
 
+function isTrigger(action) {
+  return action === "stop_loss" || action === "take_profit";
+}
+
+simulationForm.elements.action.addEventListener("change", () => {
+  const trigger = isTrigger(simulationForm.elements.action.value);
+  byId("position-side").hidden = !trigger;
+  simulationForm.elements.price.required = trigger;
+});
+
 simulationForm.addEventListener("submit", (event) => {
   event.preventDefault();
   message("");
@@ -216,11 +226,16 @@ simulationForm.addEventListener("submit", (event) => {
     symbol: String(values.get("symbol")).trim(), quantity: values.get("quantity"),
   };
   if (values.get("price")) body.price = values.get("price");
+  if (isTrigger(body.action)) body.position_side = values.get("position_side");
   void withButton(event.submitter, async () => {
-    await api("/simulate", { method: "POST", body });
+    const result = await api("/simulate", { method: "POST", body });
     byId("event-filter").value = "simulation";
     message("Simulation submitted.");
-    await refresh();
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await refresh();
+      if (snapshot.events.some((entry) => entry.event_id === result.event_id && entry.status === "simulated")) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   });
 });
 
