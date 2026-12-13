@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/overview.svg" alt="TradingView Webhook Tool — TradingView Alerts to Binance, Bybit & OKX" width="100%" />
+<img src="./assets/banner.svg" alt="TradingView Webhook Tool — TradingView Alerts to Binance, Bybit & OKX" width="100%" />
 
 <br />
 
