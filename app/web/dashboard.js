@@ -140,7 +140,7 @@
 
     rows.forEach((ev) => {
       const tr = document.createElement("tr");
-      const actionColor = ["buy", "long"].includes(ev.action) ? "color:#34d399" : (["sell", "short"].includes(ev.action) ? "color:#fda4af" : "color:#7dd3fc");
+      const actionColor = ["buy", "long"].includes(ev.action) ? "color:#22c55e" : (["sell", "short"].includes(ev.action) ? "color:#ef4444" : "color:#a1a1aa");
       tr.innerHTML = `
         <td>
           <div class="sig-main"><span style="${actionColor};text-transform:uppercase">${esc(ev.action)}</span> · ${esc(ev.symbol)}</div>
