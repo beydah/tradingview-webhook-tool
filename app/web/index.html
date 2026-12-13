@@ -4,120 +4,424 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>TradingView Webhook Tool</title>
+  <title>TradingView Webhook Tool — Execution Terminal</title>
   <link rel="stylesheet" href="/static/dashboard.css">
   <script defer src="/static/dashboard.js"></script>
 </head>
 <body>
-  <a class="skip-link" href="#workspace">Skip to dashboard</a>
-  <header class="topbar">
-    <div class="wrap topbar-inner">
-      <a class="brand" href="#workspace">
-        <span class="brand-mark" aria-hidden="true">↯</span>
-        <span>TradingView <span class="brand-sub">Webhook Tool</span></span>
-      </a>
-      <div class="header-actions">
-        <span id="access-status" class="badge"><span></span> Signed out</span>
-        <button id="sign-out" class="button secondary" type="button" hidden>Sign out</button>
-      </div>
-    </div>
-  </header>
+  <a class="skip-link" href="#workspace">Skip to terminal</a>
 
-  <main class="wrap" id="workspace" tabindex="-1">
-    <div class="intro">
-      <div>
-        <h1>Webhook console</h1>
-        <p>Review order events, test signals, and manage exchange connections.</p>
-      </div>
-      <button id="refresh" class="button secondary" type="button" hidden>Refresh data</button>
-    </div>
-
-    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-    <section id="sign-in" class="panel access-panel" aria-labelledby="access-title">
-      <h2 id="access-title">Administrator access</h2>
-      <p class="muted">Enter the dashboard token configured on this server.</p>
-      <form id="token-form">
-        <label for="admin-token">Dashboard token</label>
-        <div class="token-row">
-          <input id="admin-token" name="token" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off">
-          <button class="button primary" type="submit">Unlock dashboard</button>
+  <!-- Sign-in Gate -->
+  <div id="sign-in" class="auth-shell">
+    <div class="auth-card">
+      <div class="brand-lockup">
+        <span class="brand-icon" aria-hidden="true">↯</span>
+        <div>
+          <div class="brand-title">TV Webhook <span class="teal">Bridge</span></div>
+          <div class="brand-sub">Binance · Bybit · OKX Execution Desk</div>
         </div>
+      </div>
+      <h1>Unlock operator terminal</h1>
+      <p class="muted">Enter the <code>WEBHOOK_ADMIN_TOKEN</code> configured on this server.</p>
+      <div id="auth-notice" class="notice error" role="alert" hidden></div>
+      <form id="token-form" class="stack">
+        <label class="field">
+          <span>Administrator token</span>
+          <input id="admin-token" name="token" type="password" placeholder="Paste bearer token…" required autocomplete="off" spellcheck="false" autocapitalize="off">
+        </label>
+        <button class="btn btn-teal full" type="submit">Unlock terminal</button>
       </form>
-    </section>
+      <div class="auth-foot">
+        <span class="pill pill-teal">Simulation default</span>
+        <span class="pill pill-slate">Fernet Vault</span>
+        <span class="pill pill-slate">SQLite WAL</span>
+      </div>
+    </div>
+  </div>
 
-    <div id="dashboard" hidden>
-      <dl class="stats" aria-label="Dashboard totals">
-        <div class="stat"><dt>Recent events</dt><dd id="event-count">—</dd></div>
-        <div class="stat"><dt>Configured exchanges</dt><dd id="connection-count">—</dd></div>
-        <div class="stat"><dt>Live connections</dt><dd id="live-count">—</dd></div>
-      </dl>
+  <!-- Main 3Commas-style App Shell -->
+  <div id="dashboard" class="app-shell" hidden>
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="side-head">
+        <span class="brand-icon" aria-hidden="true">↯</span>
+        <div>
+          <div class="brand-title">TV Webhook</div>
+          <div class="brand-sub">Execution Desk v1.0</div>
+        </div>
+      </div>
 
-      <div class="layout">
-        <section class="panel activity" aria-labelledby="activity-title">
-          <div class="panel-heading">
-            <div><h2 id="activity-title">Event activity</h2><p class="muted">Inspect signals and exchange responses.</p></div>
-            <div class="select-field">
-              <label for="event-filter">Mode</label>
-              <select id="event-filter">
-                <option value="">All modes</option>
-                <option value="simulation">Simulation</option>
-                <option value="testnet">Testnet / demo</option>
-                <option value="live">Live</option>
-              </select>
+      <nav class="side-nav" role="tablist" aria-label="Workspace sections">
+        <button class="nav-item active" data-view="overview" role="tab" aria-selected="true" type="button">
+          <span class="nav-dot"></span>Overview &amp; Journal
+        </button>
+        <button class="nav-item" data-view="builder" role="tab" aria-selected="false" type="button">
+          <span class="nav-dot"></span>Payload &amp; Pine Builder
+        </button>
+        <button class="nav-item" data-view="risk" role="tab" aria-selected="false" type="button">
+          <span class="nav-dot"></span>Risk Guardrails
+        </button>
+        <button class="nav-item" data-view="exchanges" role="tab" aria-selected="false" type="button">
+          <span class="nav-dot"></span>Exchanges
+        </button>
+      </nav>
+
+      <div class="side-footer">
+        <div class="live-status">
+          <span class="pulse" id="poll-pulse"></span>
+          <span id="poll-label">Auto-sync 4s</span>
+          <button id="toggle-poll" class="mini-btn" type="button">Pause</button>
+        </div>
+        <button id="sign-out" class="btn btn-ghost full" type="button">Sign out</button>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="page-title">Execution overview</h1>
+          <span class="pill pill-teal" id="engine-badge">Simulation-first</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="kill-switch-btn" class="btn btn-kill" type="button" title="Toggle persistent emergency kill switch">
+            <span class="ks-dot"></span>
+            <span id="kill-switch-label">Engine Active</span>
+          </button>
+          <button id="refresh" class="btn btn-ghost" type="button">Refresh</button>
+        </div>
+      </header>
+
+      <main class="workspace" id="workspace" tabindex="-1">
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <!-- KPI Strip -->
+        <section class="kpi-grid" aria-label="Key metrics">
+          <article class="kpi-card">
+            <div class="kpi-label">Total Signals</div>
+            <div class="kpi-value num" id="event-count">0</div>
+            <div class="kpi-sub" id="filled-sub">0 filled / simulated</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">Execution Queue</div>
+            <div class="kpi-value num" id="pending-count">0</div>
+            <div class="kpi-sub" id="review-sub">0 needs review · 0 blocked</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">Exchange Venues</div>
+            <div class="kpi-value num" id="connection-count">0 / 3</div>
+            <div class="kpi-sub" id="live-sub">0 live connected</div>
+          </article>
+          <article class="kpi-card">
+            <div class="kpi-label">Pre-Trade Risk Guards</div>
+            <div class="kpi-value num" id="risk-active-count">0 active</div>
+            <div class="kpi-sub" id="risk-sub">Kill switch disarmed</div>
+          </article>
+        </section>
+
+        <!-- VIEW 1: Overview & Journal -->
+        <section class="view-section" data-section="overview">
+          <div class="split-grid">
+            <article class="card journal-card">
+              <div class="card-head">
+                <div>
+                  <h2>Execution Journal</h2>
+                  <p class="muted">Real-time webhook ledger with idempotent client order tracking.</p>
+                </div>
+                <div class="filters">
+                  <input id="event-search" class="input-sm" type="search" placeholder="Filter symbol or ID…" autocomplete="off">
+                  <select id="event-filter" class="input-sm" aria-label="Filter by mode">
+                    <option value="">All modes</option>
+                    <option value="simulation">Simulation</option>
+                    <option value="testnet">Testnet / Demo</option>
+                    <option value="live">Live</option>
+                  </select>
+                  <select id="status-filter" class="input-sm" aria-label="Filter by status">
+                    <option value="">All statuses</option>
+                    <option value="simulated">Simulated</option>
+                    <option value="filled">Filled</option>
+                    <option value="submitted">Submitted</option>
+                    <option value="reconciling">Reconciling</option>
+                    <option value="blocked">Blocked (Risk)</option>
+                    <option value="rejected">Rejected</option>
+                    <option value="needs_review">Needs Review</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Execution journal">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Signal</th>
+                      <th>Venue / Mode</th>
+                      <th>Status</th>
+                      <th class="right">Filled</th>
+                      <th class="right">Price</th>
+                    </tr>
+                  </thead>
+                  <tbody id="events"></tbody>
+                </table>
+                <div id="empty-events" class="empty-state">No webhook signals recorded yet. Run a test signal on the right →</div>
+              </div>
+            </article>
+
+            <div class="side-stack">
+              <article class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Quick Signal Tester</h2>
+                    <p class="muted">Dispatch a safe simulated signal.</p>
+                  </div>
+                  <span class="pill pill-teal">Sandbox</span>
+                </div>
+                <form id="simulation-form" class="form-grid">
+                  <label class="field">
+                    <span>Exchange</span>
+                    <select name="exchange">
+                      <option value="binance">Binance</option>
+                      <option value="bybit">Bybit</option>
+                      <option value="okx">OKX</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Action</span>
+                    <select name="action">
+                      <option value="long">Long (Perp)</option>
+                      <option value="short">Short (Perp)</option>
+                      <option value="buy">Buy (Spot)</option>
+                      <option value="sell">Sell (Spot)</option>
+                      <option value="exit_long">Exit Long</option>
+                      <option value="exit_short">Exit Short</option>
+                      <option value="stop_loss">Stop-Loss</option>
+                      <option value="take_profit">Take-Profit</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Symbol</span>
+                    <input name="symbol" value="BTC/USDT:USDT" placeholder="BTC/USDT:USDT" required autocomplete="off" spellcheck="false">
+                  </label>
+                  <label class="field">
+                    <span>Quantity</span>
+                    <input name="quantity" value="0.005" type="number" min="0.00000001" step="any" required>
+                  </label>
+                  <label id="position-side" class="field full" hidden>
+                    <span>Position side (for trigger)</span>
+                    <select name="position_side">
+                      <option value="long">Long</option>
+                      <option value="short">Short</option>
+                    </select>
+                  </label>
+                  <label class="field full">
+                    <span>Limit / Reference Price (optional)</span>
+                    <input name="price" type="number" min="0.00000001" step="any" value="92500" placeholder="e.g. 92500">
+                  </label>
+                  <button class="btn btn-teal full" type="submit">Run simulated signal</button>
+                </form>
+              </article>
+
+              <article class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Connected Venues</h2>
+                    <p class="muted">Click any venue to configure mode &amp; keys.</p>
+                  </div>
+                </div>
+                <ul id="connections" class="venue-list"></ul>
+              </article>
             </div>
-          </div>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="Event activity table">
-            <table>
-              <thead><tr><th scope="col">Signal</th><th scope="col">Exchange</th><th scope="col">Mode</th><th scope="col">Status</th><th scope="col">Filled</th><th scope="col">Fill / reference price</th></tr></thead>
-              <tbody id="events"></tbody>
-            </table>
-            <p id="empty-events" class="empty">No events yet.</p>
           </div>
         </section>
 
-        <div class="tools">
-          <section class="panel" aria-labelledby="simulation-title">
-            <div class="panel-heading">
-              <div><h2 id="simulation-title">Test a signal</h2><p class="muted">Run a sample in simulation.</p></div>
-              <span class="pill success">Simulation</span>
+        <!-- VIEW 2: TradingView Payload & Pine Script v6 Builder -->
+        <section class="view-section" data-section="builder" hidden>
+          <div class="split-grid even">
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>TradingView Alert Payload Builder</h2>
+                  <p class="muted">Generate idempotent JSON &amp; Pine Script v6 alert code in one click.</p>
+                </div>
+                <span class="pill pill-teal">Pine v6</span>
+              </div>
+              <form id="builder-form" class="form-grid">
+                <label class="field">
+                  <span>Exchange</span>
+                  <select name="exchange">
+                    <option value="binance">Binance</option>
+                    <option value="bybit">Bybit</option>
+                    <option value="okx">OKX</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Action</span>
+                  <select name="action">
+                    <option value="long">Long</option>
+                    <option value="short">Short</option>
+                    <option value="buy">Buy (Spot)</option>
+                    <option value="sell">Sell (Spot)</option>
+                    <option value="exit_long">Exit Long</option>
+                    <option value="exit_short">Exit Short</option>
+                    <option value="stop_loss">Stop-Loss</option>
+                    <option value="take_profit">Take-Profit</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Order type</span>
+                  <select name="order_type">
+                    <option value="market">Market</option>
+                    <option value="limit">Limit</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Quantity</span>
+                  <input name="quantity" value="0.01" type="text">
+                </label>
+                <label class="field full">
+                  <span>CCXT Symbol</span>
+                  <input name="symbol" value="BTC/USDT:USDT" type="text">
+                </label>
+              </form>
+              <div class="tip-box">
+                <strong>Webhook URL:</strong> <code id="webhook-url-preview">https://your-domain/api/v1/webhook</code>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Generated Alert JSON</h2>
+                  <p class="muted">Paste directly into TradingView → Alert → Message.</p>
+                </div>
+                <button id="copy-json-btn" class="btn btn-teal btn-sm" type="button">Copy JSON</button>
+              </div>
+              <pre class="code-box" id="builder-json"></pre>
+
+              <div class="card-head" style="margin-top:18px">
+                <div>
+                  <h2>Pine Script v6 Snippet</h2>
+                  <p class="muted">Deterministic per-bar <code>event_id</code> prevents duplicate fills.</p>
+                </div>
+                <button id="copy-pine-btn" class="btn btn-ghost btn-sm" type="button">Copy Pine v6</button>
+              </div>
+              <pre class="code-box" id="builder-pine"></pre>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 3: Pre-Trade Risk Guardrails -->
+        <section class="view-section" data-section="risk" hidden>
+          <div class="split-grid even">
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Pre-Trade Risk Engine</h2>
+                  <p class="muted">Persisted in SQLite WAL. Set any value to <code>0</code> to disable that guardrail.</p>
+                </div>
+                <span class="pill pill-amber">Enforced before routing</span>
+              </div>
+              <form id="risk-form" class="form-grid">
+                <label class="field">
+                  <span>Max Order Notional (USD)</span>
+                  <input name="max_notional_usd" type="number" min="0" step="any" value="0">
+                </label>
+                <label class="field">
+                  <span>Symbol Cooldown (seconds)</span>
+                  <input name="cooldown_seconds" type="number" min="0" max="86400" step="1" value="0">
+                </label>
+                <label class="field">
+                  <span>Max Daily Orders (24h cap)</span>
+                  <input name="max_daily_orders" type="number" min="0" max="100000" step="1" value="0">
+                </label>
+                <label class="field">
+                  <span>Slippage Guard (bps · 50 = 0.5%)</span>
+                  <input name="max_slippage_bps" type="number" min="0" max="5000" step="1" value="0">
+                </label>
+                <button class="btn btn-teal full" type="submit">Save risk guardrails</button>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Emergency Kill Switch</h2>
+                  <p class="muted">Survives restarts. Immediately blocks all testnet &amp; live execution while keeping simulation testable.</p>
+                </div>
+              </div>
+              <div class="ks-panel" id="ks-panel">
+                <div class="ks-state" id="ks-panel-status">Disarmed — normal routing</div>
+                <form id="ks-form" class="stack" style="margin-top:14px">
+                  <label class="field">
+                    <span>Optional reason / audit note</span>
+                    <input id="ks-reason" name="reason" type="text" placeholder="e.g. High volatility FOMC window">
+                  </label>
+                  <button id="ks-toggle-submit" class="btn btn-danger full" type="submit">Arm Emergency Kill Switch</button>
+                </form>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 4: Exchanges -->
+        <section class="view-section" data-section="exchanges" hidden>
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2>Exchange Connections &amp; Encrypted Vault</h2>
+                <p class="muted">API credentials are encrypted at rest with Fernet AES-128-CBC + HMAC-SHA256.</p>
+              </div>
             </div>
-            <form id="simulation-form" class="form-grid">
-              <label>Exchange<select name="exchange"><option value="binance">Binance</option><option value="bybit">Bybit</option><option value="okx">OKX</option></select></label>
-              <label>Action<select name="action"><option value="buy">Buy</option><option value="sell">Sell</option><option value="long">Long</option><option value="short">Short</option><option value="exit_long">Exit long</option><option value="exit_short">Exit short</option><option value="stop_loss">Stop-loss</option><option value="take_profit">Take-profit</option></select></label>
-              <label>Symbol<input name="symbol" placeholder="BTC/USDT" value="BTC/USDT" required autocomplete="off" spellcheck="false"></label>
-              <label>Quantity<input name="quantity" value="0.001" type="number" min="0.00000001" step="any" required></label>
-              <label id="position-side" hidden>Position side<select name="position_side"><option value="long">Long</option><option value="short">Short</option></select></label>
-              <label class="full">Price, optional<input name="price" type="number" min="0.00000001" step="any" placeholder="e.g. 65000"></label>
-              <button class="button primary full" type="submit">Run simulation</button>
-            </form>
-          </section>
-
-          <section class="panel" aria-labelledby="connections-title">
-            <h2 id="connections-title">Exchange connections</h2>
-            <p class="muted">Manage the mode and credentials for each exchange.</p>
-            <ul id="connections" class="connection-list"></ul>
-          </section>
-        </div>
-      </div>
+            <div id="exchanges-grid" class="venue-cards"></div>
+          </article>
+        </section>
+      </main>
     </div>
-  </main>
+  </div>
 
+  <!-- Exchange Connection Modal -->
   <dialog id="connection-dialog" aria-labelledby="connection-title">
-    <div class="panel-heading">
-      <h2 id="connection-title">Exchange connection</h2>
-      <button id="close-connection" class="button secondary" type="button">Close</button>
+    <div class="card-head">
+      <h2 id="connection-title">Configure venue</h2>
+      <button id="close-connection" class="btn btn-ghost btn-sm" type="button">Close</button>
     </div>
     <form id="connection-form" class="form-grid">
-      <label class="full">Mode<select name="mode"><option value="simulation">Simulation</option><option value="testnet">Testnet / demo</option><option value="live">Live</option></select></label>
+      <label class="field full">
+        <span>Execution Mode</span>
+        <select name="mode">
+          <option value="simulation">Simulation (no exchange calls)</option>
+          <option value="testnet">Testnet / Demo Trading</option>
+          <option value="live">Live Trading (requires WEBHOOK_ENABLE_LIVE=true)</option>
+        </select>
+      </label>
       <div id="credentials" class="form-grid full">
-        <label class="full">API key<input name="api_key" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
-        <label class="full">API secret<input name="api_secret" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
-        <label id="passphrase-field" class="full" hidden>OKX passphrase<input name="passphrase" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+        <label class="field full">
+          <span>API Key</span>
+          <input name="api_key" type="password" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field full">
+          <span>API Secret</span>
+          <input name="api_secret" type="password" autocomplete="off" spellcheck="false">
+        </label>
+        <label id="passphrase-field" class="field full" hidden>
+          <span>OKX Passphrase</span>
+          <input name="passphrase" type="password" autocomplete="off" spellcheck="false">
+        </label>
       </div>
-      <label id="live-confirmation" class="full confirmation" hidden><input type="checkbox" name="confirm_live">Enable live trading for this connection</label>
-      <p id="connection-error" class="notice error full" role="alert" hidden></p>
-      <button class="button primary full" type="submit">Save connection</button>
+      <label id="live-confirmation" class="check-row full" hidden>
+        <input type="checkbox" name="confirm_live">
+        <span>I understand live orders execute with real funds on this exchange.</span>
+      </label>
+      <div id="connection-error" class="notice error full" role="alert" hidden></div>
+      <button class="btn btn-teal full" type="submit">Save encrypted connection</button>
     </form>
+  </dialog>
+
+  <!-- Order Event Inspector Modal -->
+  <dialog id="event-dialog" aria-labelledby="event-dialog-title">
+    <div class="card-head">
+      <h2 id="event-dialog-title">Order Event Inspector</h2>
+      <button id="close-event" class="btn btn-ghost btn-sm" type="button">Close</button>
+    </div>
+    <dl id="event-details" class="detail-grid"></dl>
+    <div id="event-dialog-actions" class="dialog-actions"></div>
   </dialog>
 </body>
 </html>

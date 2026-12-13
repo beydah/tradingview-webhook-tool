@@ -1,306 +1,469 @@
-"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-const byId = (id) => document.getElementById(id);
-const storeKey = "tv-dashboard-token";
-const exchangeNames = { binance: "Binance", bybit: "Bybit", okx: "OKX" };
-const modes = { simulation: "Simulation", testnet: "Testnet / demo", live: "Live" };
-const tone = {
-  accepted: "success", simulated: "success", filled: "success", submitted: "success",
-  pending: "warning", queued: "warning", rejected: "failure", failed: "failure", error: "failure",
-  partially_filled: "warning", reconciling: "warning", needs_review: "warning",
-  canceled: "failure", expired: "failure",
-};
-const dashboard = byId("dashboard");
-const accessForm = byId("token-form");
-const simulationForm = byId("simulation-form");
-const connectionForm = byId("connection-form");
-const connectionDialog = byId("connection-dialog");
-let snapshot = { events: [], connections: [] };
-let editing = null;
-
-function readToken() {
-  try { return sessionStorage.getItem(storeKey) || ""; }
-  catch { return ""; }
-}
-
-let token = readToken();
-let sessionVersion = 0;
-let refreshVersion = 0;
-let polling = false;
-
-function storeToken(value) {
-  try {
-    if (value) sessionStorage.setItem(storeKey, value);
-    else sessionStorage.removeItem(storeKey);
-  } catch {
-    // An in-memory session still works when the browser blocks storage.
-  }
-}
-
-function message(text, isError = false, box = byId("notice")) {
-  box.textContent = text;
-  box.classList.toggle("error", isError);
-  box.hidden = !text;
-}
-
-class RequestError extends Error {
-  constructor(status) {
-    super(status === 429 ? "Too many requests. Wait briefly and try again." :
-      status === 409 ? "This order cannot be checked with the active connection. Review it on the exchange." :
-      status === 422 || status === 400 ? "Check the fields and try again." :
-      status >= 500 ? "The server could not complete this request." :
-      "The request could not be completed.");
-    this.status = status;
-  }
-}
-
-async function api(path, { method = "GET", body } = {}) {
-  const version = sessionVersion;
-  const headers = { Accept: "application/json", Authorization: `Bearer ${token}` };
-  if (body) headers["Content-Type"] = "application/json";
-  const result = await fetch(`/api/v1/dashboard${path}`, {
-    method, headers, cache: "no-store", credentials: "same-origin", redirect: "error",
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  if (version !== sessionVersion) throw new DOMException("Session changed", "AbortError");
-  if (!result.ok) throw new RequestError(result.status);
-  return result.status === 204 ? undefined : result.json();
-}
-
-function setSignedIn(signedIn) {
-  byId("sign-in").hidden = signedIn;
-  byId("sign-out").hidden = !signedIn;
-  byId("refresh").hidden = !signedIn;
-  dashboard.hidden = !signedIn;
-  const marker = document.createElement("span");
-  byId("access-status").replaceChildren(marker, signedIn ? " Administrator" : " Signed out");
-  byId("access-status").classList.toggle("success", signedIn);
-}
-
-function signOut(text = "", isError = false) {
-  token = "";
-  sessionVersion += 1;
-  storeToken("");
-  snapshot = { events: [], connections: [] };
-  render();
-  if (connectionDialog.open) connectionDialog.close();
-  setSignedIn(false);
-  message(text, isError);
-  byId("admin-token").focus();
-}
-
-function errorMessage(error, box) {
-  if (error.name === "AbortError") return;
-  if (error.status === 401 || error.status === 403) {
-    signOut("Dashboard access was denied. Check your administrator token.", true);
-  } else {
-    message(error instanceof RequestError ? error.message :
-      "The dashboard could not reach the server. Try again.", true, box);
-  }
-}
-
-function element(tag, text, className) {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  if (className) node.className = className;
-  return node;
-}
-
-function pill(text, kind) {
-  return element("span", text, kind ? `pill ${kind}` : "pill");
-}
-
-function readable(value) {
-  return String(value ?? "").replaceAll("_", " ");
-}
-
-function renderEvents() {
-  const currentMode = byId("event-filter").value;
-  const matches = snapshot.events.filter((event) => !currentMode || event.mode === currentMode);
-  const rows = matches.map((event) => {
-    const row = document.createElement("tr");
-    const signal = element("td", "");
-    signal.append(element("strong", event.symbol || "—"), element("span", readable(event.action), "signal-action"));
-    if (event.event_id) signal.append(element("span", event.event_id, "event-id"));
-    if (event.client_order_id) signal.append(element("code", event.client_order_id, "event-id"));
-    const status = element("td", "");
-    status.append(pill(readable(event.status) || "Unknown", tone[event.status]));
-    if (event.error) status.append(element("p", event.error, "event-error"));
-    if (event.status === "needs_review" && event.client_order_id) {
-      const retry = element("button", "Check exchange", "button secondary");
-      retry.type = "button";
-      retry.setAttribute("aria-label", `Check exchange for ${event.client_order_id}`);
-      retry.addEventListener("click", () => void withButton(retry, async () => {
-        await api(`/events/${encodeURIComponent(event.event_id)}/reconcile`, { method: "POST" });
-        message("Exchange lookup queued.");
-        await refresh();
-      }));
-      status.append(retry);
-    }
-    row.append(signal, element("td", exchangeNames[event.exchange] || event.exchange || "—"),
-      element("td", modes[event.mode] || event.mode || "—"), status,
-      element("td", event.filled ?? "—"), element("td", event.price ?? "—"));
-    return row;
-  });
-  byId("events").replaceChildren(...rows);
-  const empty = byId("empty-events");
-  empty.hidden = rows.length > 0;
-  empty.textContent = currentMode ? "No events in this mode." : "No events yet.";
-}
-
-function openConnection(connection) {
-  editing = connection.exchange;
-  connectionForm.reset();
-  connectionForm.elements.mode.value = modes[connection.mode] ? connection.mode : "simulation";
-  byId("connection-title").textContent = `${exchangeNames[editing] || editing} connection`;
-  message("", false, byId("connection-error"));
-  setConnectionFields();
-  connectionDialog.showModal();
-}
-
-function setConnectionFields() {
-  const mode = connectionForm.elements.mode.value;
-  const usesCredentials = mode !== "simulation";
-  byId("credentials").hidden = !usesCredentials;
-  byId("passphrase-field").hidden = editing !== "okx";
-  byId("live-confirmation").hidden = mode !== "live";
-  connectionForm.elements.confirm_live.required = mode === "live";
-  connectionForm.elements.confirm_live.checked = false;
-}
-
-function render() {
-  const connections = snapshot.connections;
-  byId("event-count").textContent = snapshot.events.length;
-  byId("connection-count").textContent = connections.filter(({ configured }) => configured).length;
-  byId("live-count").textContent = connections.filter(({ configured, mode }) => configured && mode === "live").length;
-  byId("connections").replaceChildren(...connections.map((connection) => {
-    const item = document.createElement("li");
-    const name = element("div", "", "connection-name");
-    const title = exchangeNames[connection.exchange] || connection.exchange;
-    const mode = modes[connection.mode] || connection.mode || "Unconfigured";
-    name.append(element("strong", title), pill(mode, connection.mode === "live" ? "warning" : ""));
-    const button = element("button", "Configure", "button secondary");
-    button.type = "button";
-    button.setAttribute("aria-label", `Configure ${title}`);
-    button.addEventListener("click", () => openConnection(connection));
-    item.append(name, button);
-    return item;
-  }));
-  renderEvents();
-}
-
-async function refresh() {
-  const version = ++refreshVersion;
-  const data = await api("");
-  if (!Array.isArray(data.events) || !Array.isArray(data.connections)) throw new Error("Invalid dashboard response");
-  if (version !== refreshVersion) return;
-  if (dashboard.hidden || JSON.stringify(data) !== JSON.stringify(snapshot)) {
-    snapshot = data;
-    render();
-    setSignedIn(true);
-  }
-}
-
-async function withButton(button, action, onError = errorMessage) {
-  button.disabled = true;
-  try { await action(); }
-  catch (error) { onError(error); }
-  finally { button.disabled = false; }
-}
-
-accessForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const input = byId("admin-token");
-  token = input.value.trim();
-  sessionVersion += 1;
-  input.value = "";
-  message("");
-  void withButton(event.submitter, async () => {
-    await refresh();
-    storeToken(token);
-    byId("workspace").focus();
-  });
-});
-
-byId("sign-out").addEventListener("click", () => signOut());
-byId("refresh").addEventListener("click", (event) => {
-  message("");
-  void withButton(event.currentTarget, refresh);
-});
-byId("event-filter").addEventListener("change", renderEvents);
-
-window.setInterval(async () => {
-  if (polling || dashboard.hidden || document.hidden || connectionDialog.open) return;
-  polling = true;
-  try {
-    await refresh();
-  } catch (error) {
-    if (error.status === 401 || error.status === 403) errorMessage(error);
-  } finally {
-    polling = false;
-  }
-}, 5000);
-
-function isTrigger(action) {
-  return action === "stop_loss" || action === "take_profit";
-}
-
-simulationForm.elements.action.addEventListener("change", () => {
-  const trigger = isTrigger(simulationForm.elements.action.value);
-  byId("position-side").hidden = !trigger;
-  simulationForm.elements.price.required = trigger;
-});
-
-simulationForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  message("");
-  const values = new FormData(simulationForm);
-  const body = {
-    exchange: values.get("exchange"), action: values.get("action"),
-    symbol: String(values.get("symbol")).trim(), quantity: values.get("quantity"),
+  const state = {
+    token: sessionStorage.getItem("tv_admin_token") || "",
+    data: null,
+    activeVenue: null,
+    pollEnabled: true,
+    pollTimer: null,
   };
-  if (values.get("price")) body.price = values.get("price");
-  if (isTrigger(body.action)) body.position_side = values.get("position_side");
-  void withButton(event.submitter, async () => {
-    const result = await api("/simulate", { method: "POST", body });
-    byId("event-filter").value = "simulation";
-    message("Simulation submitted.");
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      await refresh();
-      if (snapshot.events.some((entry) => entry.event_id === result.event_id && entry.status === "simulated")) break;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-  });
-});
 
-connectionForm.elements.mode.addEventListener("change", setConnectionFields);
-byId("close-connection").addEventListener("click", () => connectionDialog.close());
-connectionDialog.addEventListener("close", () => {
-  connectionForm.reset();
-  editing = null;
-});
-connectionForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const box = byId("connection-error");
-  message("", false, box);
-  const values = new FormData(connectionForm);
-  const body = { mode: values.get("mode") };
-  let saved = false;
-  if (body.mode !== "simulation") {
-    for (const field of ["api_key", "api_secret", "passphrase"]) {
-      if (field === "passphrase" && editing !== "okx") continue;
-      if (values.get(field)) body[field] = values.get(field);
-      connectionForm.elements[field].value = "";
+  const VIEW_TITLES = {
+    overview: "Execution overview",
+    builder: "TradingView Payload & Pine v6 Builder",
+    risk: "Pre-Trade Risk Guardrails & Kill Switch",
+    exchanges: "Exchange Connections & Vault",
+  };
+
+  function showNotice(msg, isError = false) {
+    const el = $("notice");
+    if (!msg) { el.hidden = true; return; }
+    el.textContent = msg;
+    el.className = isError ? "notice error" : "notice";
+    el.hidden = false;
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+    if (state.token) headers["Authorization"] = "Bearer " + state.token;
+    const res = await fetch(path, { ...opts, headers });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401) signOut("Session expired or invalid token.");
+      throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${res.status})`);
+    }
+    return body;
+  }
+
+  function signOut(msg = "") {
+    state.token = "";
+    sessionStorage.removeItem("tv_admin_token");
+    clearInterval(state.pollTimer);
+    $("dashboard").hidden = true;
+    $("sign-in").hidden = false;
+    if (msg) {
+      $("auth-notice").textContent = msg;
+      $("auth-notice").hidden = false;
+    } else {
+      $("auth-notice").hidden = true;
     }
   }
-  const exchange = editing;
-  void withButton(event.submitter, async () => {
-    await api(`/connections/${encodeURIComponent(exchange)}`, { method: "PUT", body });
-    saved = true;
-    connectionDialog.close();
-    message("Connection saved.");
-    await refresh();
-  }, (error) => errorMessage(error, saved ? undefined : box));
-});
 
-if (token) void refresh().catch(errorMessage);
+  function statusPill(status) {
+    const map = {
+      filled: "pill-green",
+      simulated: "pill-teal",
+      submitted: "pill-blue",
+      partially_filled: "pill-blue",
+      queued: "pill-slate",
+      processing: "pill-slate",
+      reconciling: "pill-amber",
+      blocked: "pill-amber",
+      needs_review: "pill-amber",
+      rejected: "pill-red",
+      canceled: "pill-red",
+      expired: "pill-red",
+    };
+    return `<span class="pill ${map[status] || "pill-slate"}">${esc(status.replace("_", " "))}</span>`;
+  }
+
+  function modePill(mode) {
+    const cls = mode === "live" ? "pill-red" : (mode === "testnet" ? "pill-amber" : "pill-teal");
+    return `<span class="pill ${cls}">${esc(mode)}</span>`;
+  }
+
+  function renderDashboard(data) {
+    state.data = data;
+    const events = data.events || [];
+    const conns = data.connections || [];
+    const ks = data.kill_switch || { enabled: false, reason: "" };
+    const risk = data.risk || {};
+    const m = data.metrics || {};
+
+    // KPIs
+    $("event-count").textContent = String(m.total ?? events.length);
+    $("filled-sub").textContent = `${m.filled_or_simulated ?? 0} filled / simulated`;
+    $("pending-count").textContent = String(m.pending ?? 0);
+    $("review-sub").textContent = `${m.needs_review ?? 0} needs review · ${m.rejected ?? 0} blocked/rejected`;
+    const configured = conns.filter((c) => c.configured).length;
+    const liveCount = conns.filter((c) => c.mode === "live").length;
+    $("connection-count").textContent = `${configured} / ${conns.length}`;
+    $("live-sub").textContent = `${liveCount} live · ${conns.filter((c) => c.mode === "testnet").length} testnet`;
+
+    const activeGuards = ["max_notional_usd", "cooldown_seconds", "max_daily_orders", "max_slippage_bps"]
+      .filter((k) => Number(risk[k] || 0) > 0).length;
+    $("risk-active-count").textContent = `${activeGuards} active`;
+    $("risk-sub").textContent = ks.enabled ? "KILL SWITCH ARMED" : "Kill switch disarmed";
+
+    // Topbar & Risk Kill Switch UI
+    const ksBtn = $("kill-switch-btn");
+    ksBtn.classList.toggle("armed", Boolean(ks.enabled));
+    $("kill-switch-label").textContent = ks.enabled ? "KILL SWITCH ON" : "Engine Active";
+    $("ks-panel-status").textContent = ks.enabled
+      ? `ARMED — ${ks.reason || "Live & testnet execution halted"}`
+      : "Disarmed — normal routing";
+    $("ks-panel-status").classList.toggle("armed", Boolean(ks.enabled));
+    $("ks-toggle-submit").textContent = ks.enabled ? "Disarm Kill Switch (Resume)" : "Arm Emergency Kill Switch";
+    $("ks-toggle-submit").className = ks.enabled ? "btn btn-teal full" : "btn btn-danger full";
+
+    // Sync Risk Form inputs if user isn't editing them
+    const rf = $("risk-form");
+    if (document.activeElement && !rf.contains(document.activeElement)) {
+      rf.max_notional_usd.value = risk.max_notional_usd ?? 0;
+      rf.cooldown_seconds.value = risk.cooldown_seconds ?? 0;
+      rf.max_daily_orders.value = risk.max_daily_orders ?? 0;
+      rf.max_slippage_bps.value = risk.max_slippage_bps ?? 0;
+    }
+
+    renderEvents();
+    renderVenues(conns);
+  }
+
+  function renderEvents() {
+    if (!state.data) return;
+    const modeFilter = $("event-filter").value;
+    const statusFilter = $("status-filter").value;
+    const q = $("event-search").value.trim().toLowerCase();
+
+    const rows = (state.data.events || []).filter((ev) => {
+      if (modeFilter && ev.mode !== modeFilter) return false;
+      if (statusFilter && ev.status !== statusFilter) return false;
+      if (q && !`${ev.symbol} ${ev.event_id} ${ev.action} ${ev.exchange}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const tbody = $("events");
+    tbody.innerHTML = "";
+    $("empty-events").hidden = rows.length > 0;
+
+    rows.forEach((ev) => {
+      const tr = document.createElement("tr");
+      const actionColor = ["buy", "long"].includes(ev.action) ? "color:#34d399" : (["sell", "short"].includes(ev.action) ? "color:#fda4af" : "color:#7dd3fc");
+      tr.innerHTML = `
+        <td>
+          <div class="sig-main"><span style="${actionColor};text-transform:uppercase">${esc(ev.action)}</span> · ${esc(ev.symbol)}</div>
+          <div class="sig-sub">qty ${esc(ev.quantity)} · ${esc(ev.order_type || "market")} · ${esc(ev.event_id.slice(0, 12))}</div>
+        </td>
+        <td>
+          <div class="mono" style="text-transform:uppercase;font-weight:650;margin-bottom:3px">${esc(ev.exchange)}</div>
+          ${modePill(ev.mode)}
+        </td>
+        <td>${statusPill(ev.status)}</td>
+        <td class="right num">${esc(ev.filled ?? "—")}</td>
+        <td class="right num">${esc(ev.price ?? "—")}</td>
+      `;
+      tr.addEventListener("click", () => openEventInspector(ev));
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderVenues(conns) {
+    const list = $("connections");
+    const grid = $("exchanges-grid");
+    list.innerHTML = "";
+    grid.innerHTML = "";
+
+    conns.forEach((c) => {
+      const li = document.createElement("li");
+      li.className = "venue-item";
+      li.innerHTML = `
+        <div>
+          <strong style="text-transform:uppercase">${esc(c.exchange)}</strong>
+          <div class="sig-sub">${c.configured ? "Credentials vaulted" : "Simulation only"}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          ${modePill(c.mode)}
+          <button class="mini-btn" type="button">Edit</button>
+        </div>
+      `;
+      li.querySelector("button").addEventListener("click", () => openVenueModal(c));
+      list.appendChild(li);
+
+      const card = document.createElement("div");
+      card.className = "venue-card";
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span class="venue-name">${esc(c.exchange)}</span>
+          ${modePill(c.mode)}
+        </div>
+        <p class="muted">${c.configured ? "Encrypted API keys stored in SQLite vault." : "Running safely in local simulation mode."}</p>
+        <button class="btn btn-ghost btn-sm" type="button">Configure ${esc(c.exchange.toUpperCase())}</button>
+      `;
+      card.querySelector("button").addEventListener("click", () => openVenueModal(c));
+      grid.appendChild(card);
+    });
+  }
+
+  function openEventInspector(ev) {
+    const dl = $("event-details");
+    const fields = [
+      ["Event ID", ev.event_id],
+      ["Exchange", `${ev.exchange} (${ev.market_type || "swap"})`],
+      ["Signal", `${ev.action} ${ev.quantity} ${ev.symbol} (${ev.order_type || "market"})`],
+      ["Mode / Status", `${ev.mode} · ${ev.status}`],
+      ["Price / Filled", `${ev.price ?? "—"} / ${ev.filled ?? "—"}`],
+      ["Client Order ID", ev.client_order_id ?? "—"],
+      ["Remote Order ID", ev.remote_id ?? "—"],
+      ["Message / Error", ev.error ?? "None"],
+    ];
+    dl.innerHTML = fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+    const actions = $("event-dialog-actions");
+    actions.innerHTML = "";
+    if (ev.status === "needs_review") {
+      const btn = document.createElement("button");
+      btn.className = "btn btn-teal btn-sm";
+      btn.textContent = "Reconcile order now";
+      btn.addEventListener("click", async () => {
+        try {
+          await api(`/api/v1/dashboard/events/${encodeURIComponent(ev.event_id)}/reconcile`, { method: "POST" });
+          $("event-dialog").close();
+          showNotice(`Reconciliation queued for ${ev.event_id}.`);
+          refresh();
+        } catch (err) {
+          showNotice(err.message, true);
+        }
+      });
+      actions.appendChild(btn);
+    }
+    $("event-dialog").showModal();
+  }
+
+  function openVenueModal(conn) {
+    state.activeVenue = conn.exchange;
+    $("connection-title").textContent = `Configure ${conn.exchange.toUpperCase()}`;
+    const form = $("connection-form");
+    form.reset();
+    form.mode.value = conn.mode;
+    $("passphrase-field").hidden = conn.exchange !== "okx";
+    $("connection-error").hidden = true;
+    syncConnectionModalFields();
+    $("connection-dialog").showModal();
+  }
+
+  function syncConnectionModalFields() {
+    const mode = $("connection-form").mode.value;
+    $("credentials").hidden = mode === "simulation";
+    $("live-confirmation").hidden = mode !== "live";
+  }
+
+  function updatePayloadBuilder() {
+    const f = $("builder-form");
+    const exchange = f.exchange.value;
+    const action = f.action.value;
+    const orderType = f.order_type.value;
+    const quantity = f.quantity.value.trim() || "0.01";
+    const symbol = f.symbol.value.trim() || "BTC/USDT:USDT";
+    const needsPrice = orderType === "limit" || action === "stop_loss" || action === "take_profit";
+
+    const payload = {
+      key: "YOUR_WEBHOOK_SECRET",
+      event_id: "{{strategy.order.id}}_{{timenow}}",
+      exchange,
+      symbol,
+      action,
+      order_type: orderType,
+      quantity,
+    };
+    if (needsPrice) payload.price = "{{close}}";
+    if (action === "stop_loss" || action === "take_profit") payload.position_side = "long";
+
+    const jsonStr = JSON.stringify(payload, null, 2);
+    $("builder-json").textContent = jsonStr;
+    $("webhook-url-preview").textContent = `${window.location.origin}/api/v1/webhook`;
+    $("builder-pine").textContent =
+`//@version=6
+strategy("TV Webhook Strategy", overlay=true)
+webhookKey = input.string("YOUR_WEBHOOK_SECRET", "Webhook Secret")
+if barstate.isconfirmed
+    msg = '{"key":"' + webhookKey + '","event_id":"tv_' + str.tostring(time) + '","exchange":"${exchange}","symbol":"${symbol}","action":"${action}","order_type":"${orderType}","quantity":"${quantity}"${needsPrice ? ',"price":"\' + str.tostring(close) + \'"' : ''}}'
+    alert(msg, alert.freq_once_per_bar_close)`;
+  }
+
+  async function refresh() {
+    if (!state.token) return;
+    try {
+      const data = await api("/api/v1/dashboard");
+      renderDashboard(data);
+    } catch (err) {
+      showNotice(err.message, true);
+    }
+  }
+
+  function startPolling() {
+    clearInterval(state.pollTimer);
+    if (state.pollEnabled && state.token) {
+      state.pollTimer = setInterval(refresh, 4000);
+    }
+  }
+
+  // Event listeners
+  $("token-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    state.token = $("admin-token").value.trim();
+    try {
+      const data = await api("/api/v1/dashboard");
+      sessionStorage.setItem("tv_admin_token", state.token);
+      $("sign-in").hidden = true;
+      $("dashboard").hidden = false;
+      $("auth-notice").hidden = true;
+      renderDashboard(data);
+      updatePayloadBuilder();
+      startPolling();
+    } catch (err) {
+      state.token = "";
+      $("auth-notice").textContent = err.message;
+      $("auth-notice").hidden = false;
+    }
+  });
+
+  $("sign-out").addEventListener("click", () => signOut());
+  $("refresh").addEventListener("click", refresh);
+
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const view = btn.dataset.view;
+      document.querySelectorAll(".nav-item").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+        b.setAttribute("aria-selected", b === btn ? "true" : "false");
+      });
+      document.querySelectorAll(".view-section").forEach((sec) => {
+        sec.hidden = sec.dataset.section !== view;
+      });
+      $("page-title").textContent = VIEW_TITLES[view] || "Execution overview";
+    });
+  });
+
+  $("toggle-poll").addEventListener("click", () => {
+    state.pollEnabled = !state.pollEnabled;
+    $("poll-pulse").classList.toggle("paused", !state.pollEnabled);
+    $("poll-label").textContent = state.pollEnabled ? "Auto-sync 4s" : "Paused";
+    $("toggle-poll").textContent = state.pollEnabled ? "Pause" : "Resume";
+    startPolling();
+  });
+
+  ["event-filter", "status-filter", "event-search"].forEach((id) => {
+    $(id).addEventListener("input", renderEvents);
+    $(id).addEventListener("change", renderEvents);
+  });
+
+  const simForm = $("simulation-form");
+  simForm.action.addEventListener("change", () => {
+    const a = simForm.action.value;
+    $("position-side").hidden = !(a === "stop_loss" || a === "take_profit");
+  });
+
+  simForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(simForm);
+    const body = {
+      exchange: fd.get("exchange"),
+      action: fd.get("action"),
+      symbol: fd.get("symbol"),
+      quantity: fd.get("quantity"),
+    };
+    const price = String(fd.get("price") || "").trim();
+    if (price) {
+      body.price = price;
+      body.order_type = ["stop_loss", "take_profit"].includes(body.action) ? "market" : "limit";
+    }
+    if (["stop_loss", "take_profit"].includes(body.action)) {
+      body.position_side = fd.get("position_side") || "long";
+    }
+    try {
+      const res = await api("/api/v1/dashboard/simulate", { method: "POST", body: JSON.stringify(body) });
+      showNotice(`Simulated signal queued (${res.event_id.slice(0, 12)}).`);
+      setTimeout(refresh, 450);
+    } catch (err) {
+      showNotice(err.message, true);
+    }
+  });
+
+  async function toggleKillSwitch(reasonText) {
+    const enabled = !(state.data && state.data.kill_switch && state.data.kill_switch.enabled);
+    try {
+      await api("/api/v1/dashboard/kill-switch", {
+        method: "PUT",
+        body: JSON.stringify({ enabled, reason: reasonText || (enabled ? "Operator emergency halt" : "") }),
+      });
+      showNotice(enabled ? "Emergency Kill Switch ARMED." : "Kill Switch disarmed.");
+      refresh();
+    } catch (err) {
+      showNotice(err.message, true);
+    }
+  }
+
+  $("kill-switch-btn").addEventListener("click", () => toggleKillSwitch(""));
+  $("ks-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    toggleKillSwitch($("ks-reason").value.trim());
+  });
+
+  $("risk-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = $("risk-form");
+    const body = {
+      max_notional_usd: Number(f.max_notional_usd.value || 0),
+      cooldown_seconds: parseInt(f.cooldown_seconds.value || "0", 10),
+      max_daily_orders: parseInt(f.max_daily_orders.value || "0", 10),
+      max_slippage_bps: parseInt(f.max_slippage_bps.value || "0", 10),
+    };
+    try {
+      await api("/api/v1/dashboard/risk", { method: "PUT", body: JSON.stringify(body) });
+      showNotice("Pre-trade risk guardrails saved.");
+      refresh();
+    } catch (err) {
+      showNotice(err.message, true);
+    }
+  });
+
+  $("connection-form").mode.addEventListener("change", syncConnectionModalFields);
+  $("close-connection").addEventListener("click", () => $("connection-dialog").close());
+  $("close-event").addEventListener("click", () => $("event-dialog").close());
+
+  $("connection-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = $("connection-form");
+    if (f.mode.value === "live" && !f.confirm_live.checked) {
+      $("connection-error").textContent = "Confirm live trading risk checkbox first.";
+      $("connection-error").hidden = false;
+      return;
+    }
+    const body = { mode: f.mode.value };
+    if (f.mode.value !== "simulation") {
+      body.api_key = f.api_key.value;
+      body.api_secret = f.api_secret.value;
+      if (state.activeVenue === "okx") body.passphrase = f.passphrase.value;
+    }
+    try {
+      await api(`/api/v1/dashboard/connections/${state.activeVenue}`, { method: "PUT", body: JSON.stringify(body) });
+      $("connection-dialog").close();
+      showNotice(`Saved ${state.activeVenue.toUpperCase()} (${body.mode}) connection.`);
+      refresh();
+    } catch (err) {
+      $("connection-error").textContent = err.message;
+      $("connection-error").hidden = false;
+    }
+  });
+
+  $("builder-form").addEventListener("input", updatePayloadBuilder);
+  $("builder-form").addEventListener("change", updatePayloadBuilder);
+
+  async function copyText(text, btn, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = label; }, 1400);
+    } catch {
+      showNotice("Clipboard unavailable in this browser context.", true);
+    }
+  }
+  $("copy-json-btn").addEventListener("click", () => copyText($("builder-json").textContent, $("copy-json-btn"), "Copy JSON"));
+  $("copy-pine-btn").addEventListener("click", () => copyText($("builder-pine").textContent, $("copy-pine-btn"), "Copy Pine v6"));
+
+  if (state.token) {
+    $("admin-token").value = state.token;
+    $("token-form").dispatchEvent(new Event("submit"));
+  }
+})();

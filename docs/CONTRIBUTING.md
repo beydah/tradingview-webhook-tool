@@ -1,13 +1,28 @@
 # Contributing
 
-Run the project's tests with Python 3.12 before opening a pull request.
+Contributions, exchange adapters, and risk guard improvements are welcome.
 
-~~~sh
-python -m pip install -r requirements.txt pytest httpx
-python -m pytest -q
-docker compose config --quiet
-~~~
+## Local Setup
 
-Keep changes focused. Add a regression test when you fix order validation, duplicate delivery, persistence or exchange routing. Use synthetic payloads and mocked exchange responses in automated tests. Include the exchange, market type, action and observed status when reporting a routing problem. Remove credentials and identifying details from logs and screenshots.
+```bash
+git clone https://github.com/beydah/tradingview-webhook-tool.git
+cd tradingview-webhook-tool
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt pytest httpx
+pytest -v
+```
 
-See [Deployment](deployment.md) for local setup and alert payloads. Report sensitive issues using the [security policy](SECURITY.md).
+## Test Suite (`tests/` — 5 files)
+
+- `tests/test_api.py` — Webhook auth, HMAC-SHA256, TradingView IP allowlist, idempotency, encrypted vault
+- `tests/test_risk.py` — Kill switch, max notional, cooldown, daily cap, slippage guard
+- `tests/test_router.py` — CCXT Binance / Bybit / OKX precision, limits, slippage, timeouts
+- `tests/test_order_tracking.py` — Fill tracking, backoff reconciliation, crash recovery
+- `tests/test_store.py` — SQLite WAL persistence across restarts
+
+## Guidelines
+
+1. Never commit `.env`, real API keys, or SQLite database files.
+2. Keep exchange tests mocked (`unittest.mock.Mock`) so CI runs cleanly offline.
+3. Preserve deterministic idempotency and fail-fast `<50ms` webhook ingestion.

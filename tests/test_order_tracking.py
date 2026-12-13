@@ -1,3 +1,7 @@
+"""Tests for order fill tracking, reconciliation backoff, crash recovery, and conditional orders."""
+
+from __future__ import annotations
+
 import sqlite3
 from unittest.mock import Mock
 
@@ -6,9 +10,7 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from app import main
-from app.core import event_store as store
-from app.services import exchange_router as router
+from app import main, router, store
 
 SIGNAL = main.Signal(action="long", symbol="BTC/USDT:USDT", quantity="1").payload("desk/alpha")
 
@@ -34,10 +36,12 @@ def event(journal):
 
 def test_partial_and_full_fills_preserve_order_identity(journal, monkeypatch):
     submit = Mock(return_value={"id": "remote-1", "status": "open"})
-    lookup = Mock(side_effect=[
-        {"id": "remote-1", "status": "open", "filled": 0.25, "average": 125},
-        {"id": "remote-1", "status": "closed", "filled": 1, "average": 130},
-    ])
+    lookup = Mock(
+        side_effect=[
+            {"id": "remote-1", "status": "open", "filled": 0.25, "average": 125},
+            {"id": "remote-1", "status": "closed", "filled": 1, "average": 130},
+        ]
+    )
     monkeypatch.setattr(main, "execute", submit)
     monkeypatch.setattr(main, "fetch_status", lookup)
     journal.submit(SIGNAL)
@@ -103,11 +107,13 @@ def test_crash_recovery_preserves_original_connection(journal, monkeypatch):
 def test_existing_journal_migrates_without_guessing_exchange_account(tmp_path, monkeypatch):
     monkeypatch.setenv("WEBHOOK_DATA_DIR", str(tmp_path))
     with sqlite3.connect(tmp_path / "webhook.sqlite3") as db:
-        db.executescript("""
+        db.executescript(
+            """
             CREATE TABLE events (event_id TEXT PRIMARY KEY, payload TEXT NOT NULL, mode TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'queued', price TEXT, error TEXT, remote_id TEXT);
             INSERT INTO events VALUES ('old', '{}', 'live', 'submitted', '1', NULL, 'previous');
-        """)
+            """
+        )
     store.initialize()
     assert event(store)["status"] == "needs_review"
     assert event(store)["remote_id"] == "previous"
